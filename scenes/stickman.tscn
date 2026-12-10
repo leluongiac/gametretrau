@@ -1,0 +1,125 @@
+[gd_scene format=3 uid="uid://tnxjf4i84stl"]
+
+[ext_resource type="Script" uid="uid://cm47c5st4u51m" path="res://scripts/player.gd" id="1_u3e5g"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_66twp"]
+radius = 0.35
+height = 2.1
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_v0yyi"]
+radius = 0.11
+height = 0.85
+
+[sub_resource type="SphereMesh" id="SphereMesh_v0yyi"]
+radius = 0.22
+height = 0.44
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_2vqfq"]
+radius = 0.055
+height = 0.36
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_5itpn"]
+radius = 0.05
+height = 0.36
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_ko0fd"]
+radius = 0.065
+height = 0.4
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_o01v7"]
+radius = 0.06
+height = 0.4
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_66twp"]
+size = Vector3(1.5, 1.8, 2)
+
+[node name="Stickman" type="CharacterBody3D" unique_id=1825716443]
+script = ExtResource("1_u3e5g")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1317571026]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05000007, 0)
+shape = SubResource("CapsuleShape3D_66twp")
+
+[node name="Visuals" type="Node3D" parent="." unique_id=112717064]
+
+[node name="Body" type="MeshInstance3D" parent="Visuals" unique_id=1124073697]
+mesh = SubResource("CapsuleMesh_v0yyi")
+
+[node name="HeadPivot" type="Node3D" parent="Visuals" unique_id=382161697]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.64, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/HeadPivot" unique_id=609483257]
+mesh = SubResource("SphereMesh_v0yyi")
+
+[node name="ArmRightPivot" type="Node3D" parent="Visuals" unique_id=86340832]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.18, 0.325, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/ArmRightPivot" unique_id=1234418436]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.16, 0)
+mesh = SubResource("CapsuleMesh_2vqfq")
+
+[node name="ElbowRightPivot" type="Node3D" parent="Visuals/ArmRightPivot" unique_id=863556858]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.32, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/ArmRightPivot/ElbowRightPivot" unique_id=699962110]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.16, 0)
+mesh = SubResource("CapsuleMesh_5itpn")
+
+[node name="ArmLeftPivot" type="Node3D" parent="Visuals" unique_id=138543403]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.18, 0.325, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/ArmLeftPivot" unique_id=606535816]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.16, 0)
+mesh = SubResource("CapsuleMesh_2vqfq")
+
+[node name="ElbowLeftPivot" type="Node3D" parent="Visuals/ArmLeftPivot" unique_id=1038372381]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.32, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/ArmLeftPivot/ElbowLeftPivot" unique_id=361420560]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.16, 0)
+mesh = SubResource("CapsuleMesh_5itpn")
+
+[node name="LegRightPivot" type="Node3D" parent="Visuals" unique_id=2111913590]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.09, -0.35, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/LegRightPivot" unique_id=2062622920]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.22, 0)
+mesh = SubResource("CapsuleMesh_ko0fd")
+
+[node name="KneeRightPivot" type="Node3D" parent="Visuals/LegRightPivot" unique_id=649817732]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.41, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/LegRightPivot/KneeRightPivot" unique_id=101663969]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.18, 0)
+mesh = SubResource("CapsuleMesh_o01v7")
+
+[node name="LegLeftPivot" type="Node3D" parent="Visuals" unique_id=1808237502]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.09, -0.35, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/LegLeftPivot" unique_id=999961679]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.22, 0)
+mesh = SubResource("CapsuleMesh_ko0fd")
+
+[node name="KneeLeftPivot" type="Node3D" parent="Visuals/LegLeftPivot" unique_id=1334316488]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.41, 0)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Visuals/LegLeftPivot/KneeLeftPivot" unique_id=550502352]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.18, 0)
+mesh = SubResource("CapsuleMesh_o01v7")
+
+[node name="Hitbox" type="Area3D" parent="." unique_id=1128479029]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Hitbox" unique_id=285587129]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, -1.05)
+shape = SubResource("BoxShape3D_66twp")
+
+[node name="CameraPivot" type="Node3D" parent="." unique_id=531219834]
+
+[node name="SpringArm3D" type="SpringArm3D" parent="CameraPivot" unique_id=2088903790]
+spring_length = 4.0
+
+[node name="Camera3D" type="Camera3D" parent="CameraPivot/SpringArm3D" unique_id=1171240794]
+
+[node name="HPLabel" type="Label3D" parent="." unique_id=1937961163]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.45, 0)
+billboard = 1

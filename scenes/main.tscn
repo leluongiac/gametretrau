@@ -1,0 +1,52 @@
+[gd_scene format=3 uid="uid://syx5sg6la8x4"]
+
+[ext_resource type="Script" uid="uid://bi52y7el73xq8" path="res://scripts/main.gd" id="1_o5qli"]
+
+[sub_resource type="Environment" id="Environment_qnwvq"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_v0yyi"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_66twp"]
+size = Vector3(20, 0.5, 20)
+
+[node name="Main" type="Node3D" unique_id=826879594]
+script = ExtResource("1_o5qli")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=682697880]
+transform = Transform3D(1, 0, 0, 0, 0.70710677, 0.70710677, 0, -0.70710677, 0.70710677, 0, 0, 0)
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=717493522]
+environment = SubResource("Environment_qnwvq")
+
+[node name="Floor" type="StaticBody3D" parent="." unique_id=1641147993]
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="Floor" unique_id=1181081563]
+transform = Transform3D(20, 0, 0, 0, 0.5, 0, 0, 0, 20, 0, 0, 0)
+mesh = SubResource("BoxMesh_v0yyi")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Floor" unique_id=681787092]
+shape = SubResource("BoxShape3D_66twp")
+
+[node name="Players" type="Node3D" parent="." unique_id=1264021121]
+
+[node name="MultiplayerSpawner" type="MultiplayerSpawner" parent="." unique_id=283252725]
+_spawnable_scenes = PackedStringArray("uid://tnxjf4i84stl")
+spawn_path = NodePath("../Players")
+
+[node name="MenuUI" type="CanvasLayer" parent="." unique_id=86215334]
+
+[node name="VBoxContainer" type="VBoxContainer" parent="MenuUI" unique_id=158416691]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="HostButton" type="Button" parent="MenuUI/VBoxContainer" unique_id=1851249344]
+layout_mode = 2
+text = "Host Game"
+
+[node name="IPInput" type="LineEdit" parent="MenuUI/VBoxContainer" unique_id=917283694]
+layout_mode = 2
+text = "127.0.0.1"
+
+[node name="JoinButton" type="Button" parent="MenuUI/VBoxContainer" unique_id=1134971210]
+layout_mode = 2
+text = "Join Game"
