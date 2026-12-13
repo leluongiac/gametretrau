@@ -20,6 +20,7 @@ const COLOR_LIST: Array[Color] = [
 
 const COLOR_NAMES: Array[String] = ["Cyan", "Vàng", "Đỏ", "Xanh lá", "Tím", "Cam"]
 const MAP_NAMES: Array[String] = ["Sàn Grid", "Bến Thượng Hải"]
+const HAT_NAMES: Array[String] = ["Không mũ", "Lưỡi trai", "Fedora", "Baker boy", "Công an"]
 
 @onready var menu_ui: CanvasLayer = $MenuUI
 @onready var ip_input: LineEdit = $MenuUI/VBoxContainer/IPInput
@@ -28,11 +29,14 @@ const MAP_NAMES: Array[String] = ["Sàn Grid", "Bến Thượng Hải"]
 var scores: Dictionary = {}
 var nicknames: Dictionary = {}
 var player_colors: Dictionary = {}
+var player_hats: Dictionary = {}
 var teams: Dictionary = {}
 var match_over: bool = false
 
 var selected_color_idx: int = 0
 var color_btn_nodes: Array[Button] = []
+var selected_hat_idx: int = 0
+var hat_btn_nodes: Array[Button] = []
 
 var selected_map_id: int = MapType.GRID
 var map_btn_nodes: Array[Button] = []
@@ -47,7 +51,9 @@ var menu_status_label: Label
 var score_panel: PanelContainer
 var score_vbox: VBoxContainer
 var fps_label: Label
+var fps_ui_timer: float = 0.0
 var mic_btn: Button
+var exit_menu_btn: Button
 var mic_enabled: bool = false
 
 var invite_panel: PanelContainer
@@ -69,11 +75,15 @@ var found_room_ip: String = ""
 func _apply_mobile_viewport_scale() -> void:
 	var root := get_tree().root
 	var win_sz := DisplayServer.window_get_size()
-	var target_h := 640
+	var target_h := 900
 	var aspect := float(maxi(win_sz.x, 1)) / float(maxi(win_sz.y, 1))
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
 	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
-	root.content_scale_size = Vector2i(maxi(roundi(float(target_h) * aspect), 320), target_h)
+	root.content_scale_size = Vector2i(maxi(roundi(float(target_h) * aspect), 480), target_h)
+	root.content_scale_factor = float(target_h) / 640.0
+	# Bật MSAA 2x với scaling_3d_scale = 1.0 để khử răng cưa trong tile-memory mà không bị leak RAM trên Mali/GLES3
+	root.scaling_3d_scale = 1.0
+	root.msaa_3d = Viewport.MSAA_2X
 
 func _ready() -> void:
 	var is_mobile := OS.has_feature("android") or OS.has_feature("ios")
@@ -107,10 +117,10 @@ func _setup_menu_mobile() -> void:
 	var vbox := $MenuUI/VBoxContainer as VBoxContainer
 	vbox.set_anchors_preset(Control.PRESET_CENTER)
 	vbox.custom_minimum_size = Vector2(440, 0)
-	vbox.offset_left = -220
-	vbox.offset_top = -255
-	vbox.offset_right = 220
-	vbox.offset_bottom = 255
+	vbox.offset_left = -250
+	vbox.offset_top = -285
+	vbox.offset_right = 250
+	vbox.offset_bottom = 285
 	vbox.add_theme_constant_override("separation", 8)
 
 	name_input = LineEdit.new()
@@ -145,10 +155,38 @@ func _setup_menu_mobile() -> void:
 
 	_select_color(0)
 
+	var hat_picker_box := VBoxContainer.new()
+	hat_picker_box.add_theme_constant_override("separation", 4)
+	vbox.add_child(hat_picker_box)
+	vbox.move_child(hat_picker_box, 2)
+
+	var hat_label := Label.new()
+	hat_label.text = "Chọn mũ:"
+	hat_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hat_label.add_theme_font_size_override("font_size", 15)
+	hat_picker_box.add_child(hat_label)
+
+	var hat_hbox := HBoxContainer.new()
+	hat_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hat_hbox.add_theme_constant_override("separation", 6)
+	hat_picker_box.add_child(hat_hbox)
+
+	hat_btn_nodes.clear()
+	for i in range(HAT_NAMES.size()):
+		var hbtn := Button.new()
+		hbtn.text = HAT_NAMES[i]
+		hbtn.custom_minimum_size = Vector2(92, 34)
+		hbtn.add_theme_font_size_override("font_size", 13)
+		hbtn.pressed.connect(func(): _select_hat(i))
+		hat_hbox.add_child(hbtn)
+		hat_btn_nodes.append(hbtn)
+
+	_select_hat(0)
+
 	var map_picker_box := VBoxContainer.new()
 	map_picker_box.add_theme_constant_override("separation", 4)
 	vbox.add_child(map_picker_box)
-	vbox.move_child(map_picker_box, 2)
+	vbox.move_child(map_picker_box, 3)
 
 	var map_label := Label.new()
 	map_label.text = "Chọn bản đồ (khi làm Host):"
@@ -174,7 +212,7 @@ func _setup_menu_mobile() -> void:
 	_select_map(MapType.GRID)
 
 	for child in vbox.get_children():
-		if child is Control and child != color_picker_box and child != map_picker_box and child != name_input:
+		if child is Control and child != color_picker_box and child != hat_picker_box and child != map_picker_box and child != name_input:
 			child.custom_minimum_size.y = 48
 			child.add_theme_font_size_override("font_size", 20)
 
@@ -208,6 +246,26 @@ func _select_color(idx: int) -> void:
 			sb.border_width_top = 3
 			sb.border_width_right = 3
 			sb.border_width_bottom = 3
+			sb.border_color = Color.WHITE
+		btn.add_theme_stylebox_override("normal", sb)
+		btn.add_theme_stylebox_override("hover", sb)
+		btn.add_theme_stylebox_override("pressed", sb)
+
+func _select_hat(idx: int) -> void:
+	selected_hat_idx = idx
+	for i in range(hat_btn_nodes.size()):
+		var btn := hat_btn_nodes[i]
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.16, 0.48, 0.78) if i == selected_hat_idx else Color(0.18, 0.20, 0.26)
+		sb.corner_radius_top_left = 6
+		sb.corner_radius_top_right = 6
+		sb.corner_radius_bottom_left = 6
+		sb.corner_radius_bottom_right = 6
+		if i == selected_hat_idx:
+			sb.border_width_left = 2
+			sb.border_width_top = 2
+			sb.border_width_right = 2
+			sb.border_width_bottom = 2
 			sb.border_color = Color.WHITE
 		btn.add_theme_stylebox_override("normal", sb)
 		btn.add_theme_stylebox_override("hover", sb)
@@ -261,10 +319,12 @@ func _get_local_focus_pos() -> Vector3:
 
 func _process(delta: float) -> void:
 	if fps_label:
-		fps_label.text = "FPS: %d" % Engine.get_frames_per_second()
+		fps_ui_timer += delta
+		if fps_ui_timer >= 0.25:
+			fps_ui_timer = 0.0
+			fps_label.text = "FPS: %d" % Engine.get_frames_per_second()
 
 	if selected_map_id == MapType.SHANGHAI and shanghai_map and shanghai_map.active:
-		map_time += delta
 		shanghai_map.update_visuals(_get_local_focus_pos(), map_time)
 		if multiplayer.has_multiplayer_peer() and multiplayer.is_server():
 			map_time_sync_timer += delta
@@ -291,11 +351,12 @@ func _process(delta: float) -> void:
 
 func _physics_process(delta: float) -> void:
 	if selected_map_id == MapType.SHANGHAI and shanghai_map and shanghai_map.active:
+		map_time += delta
 		var my_p: Node3D = null
 		if multiplayer.has_multiplayer_peer():
 			my_p = players_node.get_node_or_null(str(multiplayer.get_unique_id())) as Node3D
 		var focus := my_p.global_position if my_p else Vector3.ZERO
-		shanghai_map.step_physics(focus, delta, map_time, my_p)
+		shanghai_map.step_physics(focus, delta, map_time, my_p, players_node.get_children())
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not menu_ui.visible and event is InputEventKey and event.pressed and not event.echo:
@@ -441,6 +502,30 @@ func _setup_hud() -> void:
 	hud.add_child(mic_btn)
 	_refresh_mic_button()
 
+	exit_menu_btn = Button.new()
+	exit_menu_btn.text = "Thoát Menu"
+	exit_menu_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	exit_menu_btn.offset_left = -132
+	exit_menu_btn.offset_top = 142
+	exit_menu_btn.offset_right = -14
+	exit_menu_btn.offset_bottom = 180
+	exit_menu_btn.add_theme_font_size_override("font_size", 15)
+	exit_menu_btn.focus_mode = Control.FOCUS_NONE
+	exit_menu_btn.visible = false
+	var ex_sb := StyleBoxFlat.new()
+	ex_sb.bg_color = Color(0.55, 0.14, 0.16, 0.80)
+	ex_sb.corner_radius_top_left = 6
+	ex_sb.corner_radius_top_right = 6
+	ex_sb.corner_radius_bottom_left = 6
+	ex_sb.corner_radius_bottom_right = 6
+	var ex_hover := ex_sb.duplicate() as StyleBoxFlat
+	ex_hover.bg_color = Color(0.72, 0.18, 0.20, 0.92)
+	exit_menu_btn.add_theme_stylebox_override("normal", ex_sb)
+	exit_menu_btn.add_theme_stylebox_override("hover", ex_hover)
+	exit_menu_btn.add_theme_stylebox_override("pressed", ex_hover)
+	exit_menu_btn.pressed.connect(_on_exit_menu_pressed)
+	hud.add_child(exit_menu_btn)
+
 	invite_panel = PanelContainer.new()
 	invite_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	invite_panel.offset_left = -175
@@ -504,7 +589,7 @@ func _setup_hud() -> void:
 	restart_btn.pressed.connect(_on_restart_pressed)
 	vbox.add_child(restart_btn)
 
-	touch_hud.blocked_controls.assign([score_panel, invite_panel, win_panel, mic_btn])
+	touch_hud.blocked_controls.assign([score_panel, invite_panel, win_panel, mic_btn, exit_menu_btn])
 
 func _on_toggle_mic() -> void:
 	if not ProjectSettings.get_setting("audio/driver/enable_input", false):
@@ -646,11 +731,21 @@ func _kick_player(target_id: int) -> void:
 func _notify_kicked() -> void:
 	_return_to_menu("Bạn đã bị chủ phòng Kick khỏi trận!")
 
+func _on_exit_menu_pressed() -> void:
+	if udp_broadcaster:
+		udp_broadcaster.close()
+		udp_broadcaster = null
+	if multiplayer.has_multiplayer_peer() and multiplayer.multiplayer_peer:
+		multiplayer.multiplayer_peer.close()
+	_return_to_menu()
+
 func _return_to_menu(msg: String = "") -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	AudioServer.set_input_device_active(false)
 	mic_enabled = false
 	_refresh_mic_button()
 	mic_btn.visible = false
+	exit_menu_btn.visible = false
 	score_panel.visible = false
 	invite_panel.visible = false
 	win_panel.visible = false
@@ -665,6 +760,7 @@ func _return_to_menu(msg: String = "") -> void:
 	nicknames.clear()
 	teams.clear()
 	player_colors.clear()
+	player_hats.clear()
 
 	_apply_grid_world()
 	selected_map_id = MapType.GRID
@@ -703,6 +799,7 @@ func _on_host_pressed() -> void:
 
 	var my_nick := name_input.text.strip_edges()
 	player_colors[1] = selected_color_idx
+	player_hats[1] = selected_hat_idx
 	nicknames[1] = my_nick if my_nick != "" else _get_color_name_by_idx(selected_color_idx)
 
 	if menu_status_label:
@@ -710,6 +807,7 @@ func _on_host_pressed() -> void:
 	menu_ui.hide()
 	score_panel.visible = true
 	mic_btn.visible = true
+	exit_menu_btn.visible = true
 	touch_hud.visible = OS.has_feature("android") or OS.has_feature("ios")
 	_spawn_player(1)
 
@@ -738,12 +836,13 @@ func _on_connected_to_server() -> void:
 	if udp_listener:
 		udp_listener.close()
 		udp_listener = null
-	register_player_info.rpc_id(1, name_input.text.strip_edges(), selected_color_idx)
+	register_player_info.rpc_id(1, name_input.text.strip_edges(), selected_color_idx, selected_hat_idx)
 	if menu_status_label:
 		menu_status_label.visible = false
 	menu_ui.hide()
 	score_panel.visible = true
 	mic_btn.visible = true
+	exit_menu_btn.visible = true
 	touch_hud.visible = OS.has_feature("android") or OS.has_feature("ios")
 
 func _on_connection_failed() -> void:
@@ -778,7 +877,7 @@ func _sync_map_time(server_time: float) -> void:
 		map_time = server_time
 
 @rpc("any_peer", "reliable")
-func register_player_info(nick: String, col_idx: int) -> void:
+func register_player_info(nick: String, col_idx: int, hat_idx: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
 	var sender := multiplayer.get_remote_sender_id()
@@ -786,14 +885,17 @@ func register_player_info(nick: String, col_idx: int) -> void:
 		sender = 1
 	var clean := nick.strip_edges()
 	player_colors[sender] = col_idx
+	player_hats[sender] = hat_idx
 	nicknames[sender] = clean if clean != "" else _get_color_name_by_idx(col_idx)
 	if sender != 1:
 		_sync_map_config.rpc_id(sender, selected_map_id, map_seed, map_time)
-	_sync_all_meta.rpc(nicknames, teams, scores, player_colors)
+	_sync_all_meta.rpc(nicknames, teams, scores, player_colors, player_hats)
 
 	var spawned_p := players_node.get_node_or_null(str(sender))
 	if spawned_p and spawned_p.has_method("set_player_color_idx"):
 		spawned_p.set_player_color_idx.rpc(col_idx)
+	if spawned_p and spawned_p.has_method("set_player_hat_idx"):
+		spawned_p.set_player_hat_idx.rpc(hat_idx)
 
 func _spawn_player(peer_id: int) -> void:
 	if not multiplayer.is_server():
@@ -808,11 +910,13 @@ func _spawn_player(peer_id: int) -> void:
 
 	if not player_colors.has(peer_id):
 		player_colors[peer_id] = 0
+	if not player_hats.has(peer_id):
+		player_hats[peer_id] = 0
 	if not nicknames.has(peer_id):
 		nicknames[peer_id] = _get_color_name_by_idx(player_colors[peer_id])
 	teams[peer_id] = peer_id
 	scores[peer_id] = 0
-	_sync_all_meta.rpc(nicknames, teams, scores, player_colors)
+	_sync_all_meta.rpc(nicknames, teams, scores, player_colors, player_hats)
 
 func _despawn_player(peer_id: int) -> void:
 	if not multiplayer.is_server():
@@ -824,7 +928,8 @@ func _despawn_player(peer_id: int) -> void:
 	nicknames.erase(peer_id)
 	teams.erase(peer_id)
 	player_colors.erase(peer_id)
-	_sync_all_meta.rpc(nicknames, teams, scores, player_colors)
+	player_hats.erase(peer_id)
+	_sync_all_meta.rpc(nicknames, teams, scores, player_colors, player_hats)
 
 @rpc("any_peer", "call_local", "reliable")
 func _send_ally_invite(target_id: int) -> void:
@@ -864,7 +969,7 @@ func _accept_ally_on_server(inviter_id: int) -> void:
 	for pid in teams.keys():
 		if int(teams[pid]) == old_team:
 			teams[pid] = target_team
-	_sync_all_meta.rpc(nicknames, teams, scores, player_colors)
+	_sync_all_meta.rpc(nicknames, teams, scores, player_colors, player_hats)
 
 @rpc("any_peer", "call_local", "reliable")
 func _leave_alliance() -> void:
@@ -874,19 +979,22 @@ func _leave_alliance() -> void:
 	if sender == 0:
 		sender = 1
 	teams[sender] = sender
-	_sync_all_meta.rpc(nicknames, teams, scores, player_colors)
+	_sync_all_meta.rpc(nicknames, teams, scores, player_colors, player_hats)
 
 @rpc("authority", "call_local", "reliable")
-func _sync_all_meta(new_nicks: Dictionary, new_teams: Dictionary, new_scores: Dictionary, new_colors: Dictionary) -> void:
+func _sync_all_meta(new_nicks: Dictionary, new_teams: Dictionary, new_scores: Dictionary, new_colors: Dictionary, new_hats: Dictionary = {}) -> void:
 	nicknames = new_nicks
 	teams = new_teams
 	scores = new_scores
 	player_colors = new_colors
+	player_hats = new_hats
 	_rebuild_scoreboard()
 	for pid in player_colors.keys():
 		var p_node := players_node.get_node_or_null(str(pid))
 		if p_node and p_node.has_method("set_player_color_idx"):
 			p_node.set_player_color_idx(int(player_colors[pid]))
+		if p_node and p_node.has_method("set_player_hat_idx"):
+			p_node.set_player_hat_idx(int(player_hats.get(pid, 0)))
 
 @rpc("any_peer", "call_local", "reliable")
 func register_kill(killer_id: int, victim_id: int, fell_in_water: bool = false) -> void:
@@ -900,7 +1008,7 @@ func register_kill(killer_id: int, victim_id: int, fell_in_water: bool = false) 
 		scores[killer_id] = int(scores[killer_id]) + 1
 		changed = true
 	if changed:
-		_sync_all_meta.rpc(nicknames, teams, scores, player_colors)
+		_sync_all_meta.rpc(nicknames, teams, scores, player_colors, player_hats)
 		if killer_id > 0 and not are_allies(killer_id, victim_id):
 			var win_team: int = int(teams.get(killer_id, killer_id))
 			if _get_team_score(win_team) >= WIN_SCORE:
@@ -931,7 +1039,7 @@ func _on_restart_pressed() -> void:
 		map_seed = randi()
 		map_time = 0.0
 		_sync_map_config.rpc(selected_map_id, map_seed, map_time)
-	_sync_all_meta.rpc(nicknames, teams, scores, player_colors)
+	_sync_all_meta.rpc(nicknames, teams, scores, player_colors, player_hats)
 	_hide_win_panel.rpc()
 	for p in players_node.get_children():
 		if p.has_method("reset_for_new_match"):

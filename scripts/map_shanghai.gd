@@ -52,10 +52,12 @@ var active: bool = false
 var map_seed: int = 12345
 var cur_center_cx: int = 999999
 var cur_center_cz: int = 999999
+var has_pending_chunks: bool = false
 
 var chunks_root: Node3D
 var trams_root: Node3D
 var loop_tracks_root: Node3D
+var crowd_root: Node3D
 var water_plane: MeshInstance3D
 var skyline_ring: Node3D
 
@@ -63,6 +65,13 @@ var loaded_chunks: Dictionary = {}
 var chunk_boats: Array[Dictionary] = []
 var loop_train_cars: Array[Dictionary] = []
 var loop_track_nodes: Array[Node3D] = []
+var crowd_npcs: Array[Dictionary] = []
+var crowd_mmi: MultiMeshInstance3D
+var crowd_mm: MultiMesh
+var crowd_mesh: ArrayMesh
+const CROWD_TOTAL_COUNT: int = 1440
+const CROWD_MAX_VISIBLE: int = 240
+var crowd_vis_cap: int = 240
 var tram_hit_cd: float = 0.0
 
 var glb_cache: Dictionary = {}
@@ -284,6 +293,10 @@ void fragment() {
 	trams_root.name = "Trams"
 	add_child(trams_root)
 
+	crowd_root = Node3D.new()
+	crowd_root.name = "Crowd"
+	add_child(crowd_root)
+
 	_build_water_plane()
 	_build_skyline_ring()
 
@@ -429,6 +442,7 @@ func activate(p_seed: int) -> void:
 	_apply_night_environment()
 	_build_loop_tracks()
 	_build_20_car_train()
+	_build_crowd_npcs()
 	water_plane.visible = true
 	skyline_ring.visible = true
 	visible = true
@@ -496,6 +510,9 @@ func _clear_all_chunks() -> void:
 		if is_instance_valid(tr):
 			tr.queue_free()
 	loop_track_nodes.clear()
+	crowd_npcs.clear()
+	if crowd_mm:
+		crowd_mm.visible_instance_count = 0
 
 func _hash2i(cx: int, cz: int) -> int:
 	var h := (cx * 374761393 + cz * 668265263 + map_seed * 1442695041)
@@ -657,12 +674,14 @@ func _build_20_car_train() -> void:
 	for spec in cars_spec:
 		var car := AnimatableBody3D.new()
 		car.sync_to_physics = false
+		car.collision_layer = 2
+		car.collision_mask = 1
 
 		var glb := _instantiate_glb_fit(spec["files"], spec["target"], FitMode.UNIFORM, false, true)
 		var fsize: Vector3 = spec["fallback"]
 		if glb["ok"]:
 			fsize = glb["size"]
-			car.add_child(glb["node"] as Node3D)
+			car.add_child(_bake_node_to_single_mesh(glb["node"] as Node3D))
 		else:
 			_add_visual_box(car, Vector3(0.0, fsize.y * 0.5, 0.0), fsize, spec["mat"])
 
@@ -680,17 +699,237 @@ func _build_20_car_train() -> void:
 		cur_s_offset -= (fsize.z + gap)
 
 		trams_root.add_child(car)
+		var init_sample := _sample_loop(s_center)
+		var init_p: Vector3 = init_sample["pos"]
+		var init_d: Vector3 = init_sample["dir"]
+		var init_pos := Vector3(init_p.x, 0.34, init_p.z)
+		car.global_transform = Transform3D(Basis(Vector3.UP, atan2(init_d.x, init_d.z)), init_pos)
 		loop_train_cars.append({
 			"node": car,
 			"s_offset": s_center,
 			"half_len": fsize.z * 0.5,
-			"half_w": fsize.x * 0.5
+			"half_w": fsize.x * 0.5,
+			"height": fsize.y,
+			"prev_pos": init_pos,
+			"prev_yaw": atan2(init_d.x, init_d.z)
+		})
+
+func _append_part_to_st(st: SurfaceTool, mesh: Mesh, offset: Vector3, limb_id: float, pivot_y: float) -> void:
+	var mdt := MeshDataTool.new()
+	if mesh is ArrayMesh:
+		mdt.create_from_surface(mesh as ArrayMesh, 0)
+	else:
+		var am := ArrayMesh.new()
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, mesh.get_mesh_arrays())
+		mdt.create_from_surface(am, 0)
+
+	var uv_tag := Vector2(limb_id, pivot_y)
+	for f in range(mdt.get_face_count()):
+		for k in range(3):
+			var vi := mdt.get_face_vertex(f, k)
+			var v := mdt.get_vertex(vi) + offset
+			var n := mdt.get_vertex_normal(vi)
+			st.set_normal(n)
+			st.set_uv(uv_tag)
+			st.add_vertex(v)
+
+func _ensure_crowd_resources() -> void:
+	if crowd_mmi != null:
+		return
+
+	# Gộp stickman thành 1 ArrayMesh liền khối (đầu, thân, tay, chân gắn khít không hở)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var torso := CapsuleMesh.new()
+	torso.radius = 0.11
+	torso.height = 0.85
+	torso.radial_segments = 8
+	torso.rings = 2
+	_append_part_to_st(st, torso, Vector3(0.0, 1.05, 0.0), 0.0, 1.05)
+
+	var head := SphereMesh.new()
+	head.radius = 0.22
+	head.height = 0.44
+	head.radial_segments = 10
+	head.rings = 5
+	_append_part_to_st(st, head, Vector3(0.0, 1.63, 0.0), 0.0, 1.05)
+
+	var arm := CapsuleMesh.new()
+	arm.radius = 0.055
+	arm.height = 0.64
+	arm.radial_segments = 6
+	arm.rings = 1
+	_append_part_to_st(st, arm, Vector3(-0.145, 1.09, 0.0), 1.0, 1.37)
+	_append_part_to_st(st, arm, Vector3(0.145, 1.09, 0.0), 2.0, 1.37)
+
+	var leg := CapsuleMesh.new()
+	leg.radius = 0.065
+	leg.height = 0.72
+	leg.radial_segments = 6
+	leg.rings = 1
+	_append_part_to_st(st, leg, Vector3(-0.085, 0.36, 0.0), 3.0, 0.71)
+	_append_part_to_st(st, leg, Vector3(0.085, 0.36, 0.0), 4.0, 0.71)
+
+	crowd_mesh = st.commit()
+
+	var outline_sh := Shader.new()
+	outline_sh.code = """
+shader_type spatial;
+render_mode unshaded, cull_front;
+void vertex() {
+	float limb = UV.x;
+	float piv = UV.y;
+	float ph = INSTANCE_CUSTOM.x;
+	float amp = INSTANCE_CUSTOM.y;
+	float ang = 0.0;
+	if (limb > 0.5 && limb < 1.5) ang = -sin(ph) * 0.48 * amp;
+	else if (limb > 1.5 && limb < 2.5) ang = sin(ph) * 0.48 * amp;
+	else if (limb > 2.5 && limb < 3.5) ang = sin(ph) * 0.62 * amp;
+	else if (limb > 3.5) ang = -sin(ph) * 0.62 * amp;
+	if (abs(ang) > 0.001) {
+		float c = cos(ang);
+		float s = sin(ang);
+		float dy = VERTEX.y - piv;
+		float dz = VERTEX.z;
+		VERTEX.y = piv + dy * c - dz * s;
+		VERTEX.z = dy * s + dz * c;
+		float ny = NORMAL.y;
+		float nz = NORMAL.z;
+		NORMAL.y = ny * c - nz * s;
+		NORMAL.z = ny * s + nz * c;
+	}
+	VERTEX += NORMAL * 0.022;
+}
+void fragment() {
+	float fog = smoothstep(20.0, 38.0, length(VERTEX));
+	ALBEDO = mix(vec3(0.02, 0.02, 0.03), vec3(0.025, 0.018, 0.045), fog);
+}
+"""
+	var outline_mat := ShaderMaterial.new()
+	outline_mat.shader = outline_sh
+
+	var body_sh := Shader.new()
+	body_sh.code = """
+shader_type spatial;
+render_mode unshaded;
+varying vec4 v_col;
+void vertex() {
+	v_col = COLOR;
+	float limb = UV.x;
+	float piv = UV.y;
+	float ph = INSTANCE_CUSTOM.x;
+	float amp = INSTANCE_CUSTOM.y;
+	float ang = 0.0;
+	if (limb > 0.5 && limb < 1.5) ang = -sin(ph) * 0.48 * amp;
+	else if (limb > 1.5 && limb < 2.5) ang = sin(ph) * 0.48 * amp;
+	else if (limb > 2.5 && limb < 3.5) ang = sin(ph) * 0.62 * amp;
+	else if (limb > 3.5) ang = -sin(ph) * 0.62 * amp;
+	if (abs(ang) > 0.001) {
+		float c = cos(ang);
+		float s = sin(ang);
+		float dy = VERTEX.y - piv;
+		float dz = VERTEX.z;
+		VERTEX.y = piv + dy * c - dz * s;
+		VERTEX.z = dy * s + dz * c;
+	}
+}
+void fragment() {
+	float fog = smoothstep(20.0, 38.0, length(VERTEX));
+	ALBEDO = mix(v_col.rgb, vec3(0.025, 0.018, 0.045), fog);
+}
+"""
+	var body_mat := ShaderMaterial.new()
+	body_mat.shader = body_sh
+	body_mat.next_pass = outline_mat
+
+	crowd_mm = MultiMesh.new()
+	crowd_mm.transform_format = MultiMesh.TRANSFORM_3D
+	crowd_mm.use_colors = true
+	crowd_mm.use_custom_data = true
+	crowd_mm.mesh = crowd_mesh
+	crowd_vis_cap = 140 if (OS.has_feature("android") or OS.has_feature("ios")) else CROWD_MAX_VISIBLE
+	crowd_mm.instance_count = crowd_vis_cap
+	crowd_mm.visible_instance_count = 0
+
+	crowd_mmi = MultiMeshInstance3D.new()
+	crowd_mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	crowd_mmi.multimesh = crowd_mm
+	crowd_mmi.material_override = body_mat
+	crowd_mmi.extra_cull_margin = 6.0
+	crowd_root.add_child(crowd_mmi)
+
+func _is_walkable_local(wcx: int, wcz: int, lx: float, lz: float) -> bool:
+	var ctype := _get_chunk_type(wcx, wcz)
+	match ctype:
+		ChunkType.TRAM_BRIDGE:
+			return absf(lz) < 5.7 or absf(lx) < 3.1
+		ChunkType.WAIBAIDU_BRIDGE:
+			var h := _hash2i(wcx, wcz)
+			var along_z := false if (wcx == 0 and wcz == 3) else (h % 2 == 0)
+			return (absf(lx) < 3.9 or absf(lz) < 3.0) if along_z else (absf(lz) < 3.9 or absf(lx) < 3.0)
+		ChunkType.HARBOR_PIER:
+			return (absf(lx) < 7.1 and absf(lz) < 7.1) or absf(lx) < 3.1 or absf(lz) < 3.1
+		_:
+			# Tránh 4 góc có toà nhà (khoảng |x|>9.5 && |z|>9.5)
+			return not (absf(lx) > 9.0 and absf(lz) > 9.0)
+
+func _is_walkable_world(p: Vector3) -> bool:
+	var cx := roundi(p.x / CHUNK_SIZE)
+	var cz := roundi(p.z / CHUNK_SIZE)
+	var wcx := _wrap_chunk_x(cx)
+	var wcz := _wrap_chunk_z(cz)
+	var lx := p.x - float(cx) * CHUNK_SIZE
+	var lz := p.z - float(cz) * CHUNK_SIZE
+	return _is_walkable_local(wcx, wcz, lx, lz)
+
+func _build_crowd_npcs() -> void:
+	_ensure_crowd_resources()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = map_seed + 9091
+
+	var palette := [
+		Color(0.84, 0.74, 0.60),
+		Color(0.58, 0.70, 0.84),
+		Color(0.86, 0.54, 0.40),
+		Color(0.55, 0.78, 0.64),
+		Color(0.82, 0.72, 0.42),
+		Color(0.72, 0.58, 0.80),
+		Color(0.68, 0.66, 0.64),
+	]
+
+	# Mật độ ~0.041 người/m2 (Thượng Hải giai đoạn ra đời phim Bến Thượng Hải 1980) trên ~35,000 m2 đất đi bộ = 1,440 người
+	var attempts := 0
+	while crowd_npcs.size() < CROWD_TOTAL_COUNT and attempts < CROWD_TOTAL_COUNT * 5:
+		attempts += 1
+		var wcx := rng.randi_range(WRAP_CX_MIN, WRAP_CX_MIN + WRAP_NX - 1)
+		var wcz := rng.randi_range(WRAP_CZ_MIN, WRAP_CZ_MIN + WRAP_NZ - 1)
+		var lx := rng.randf_range(-20.0, 20.0)
+		var lz := rng.randf_range(-20.0, 20.0)
+		if not _is_walkable_local(wcx, wcz, lx, lz):
+			continue
+		var pos := Vector3(float(wcx) * CHUNK_SIZE + lx, 0.25, float(wcz) * CHUNK_SIZE + lz)
+		var ang := rng.randf_range(0.0, TAU)
+		crowd_npcs.append({
+			"pos": pos,
+			"vel": Vector3.ZERO,
+			"dir": Vector2(sin(ang), cos(ang)),
+			"yaw": atan2(-sin(ang), -cos(ang)),
+			"tilt": 0.0,
+			"speed": rng.randf_range(1.5, 2.5),
+			"turn_cd": rng.randf_range(1.5, 5.0),
+			"phase": rng.randf_range(0.0, TAU),
+			"knock_t": 0.0,
+			"hit_cd": 0.0,
+			"col": palette[crowd_npcs.size() % palette.size()],
 		})
 
 func force_update_at(world_pos: Vector3) -> void:
 	if not active:
 		return
-	cur_center_cx = 999999
+	cur_center_cx = roundi(world_pos.x / CHUNK_SIZE)
+	cur_center_cz = roundi(world_pos.z / CHUNK_SIZE)
+	_sync_active_chunks(cur_center_cx, cur_center_cz, true)
 	update_visuals(world_pos, 0.0)
 
 func update_visuals(focus_pos: Vector3, _map_time: float) -> void:
@@ -702,10 +941,10 @@ func update_visuals(focus_pos: Vector3, _map_time: float) -> void:
 
 	var ccx := roundi(focus_pos.x / CHUNK_SIZE)
 	var ccz := roundi(focus_pos.z / CHUNK_SIZE)
-	if ccx != cur_center_cx or ccz != cur_center_cz:
+	if ccx != cur_center_cx or ccz != cur_center_cz or has_pending_chunks:
 		cur_center_cx = ccx
 		cur_center_cz = ccz
-		_sync_active_chunks(ccx, ccz)
+		_sync_active_chunks(ccx, ccz, false)
 
 	# Ẩn các khúc ray ngoài màn sương (46m) để giữ vững 60 FPS Android
 	for tr in loop_track_nodes:
@@ -713,7 +952,7 @@ func update_visuals(focus_pos: Vector3, _map_time: float) -> void:
 			var d_sq := Vector2(tr.position.x - focus_pos.x, tr.position.z - focus_pos.z).length_squared()
 			tr.visible = (d_sq < 46.0 * 46.0)
 
-func step_physics(focus_pos: Vector3, delta: float, map_time: float, local_player: Node3D) -> void:
+func step_physics(focus_pos: Vector3, delta: float, map_time: float, local_player: Node3D, all_players: Array = []) -> void:
 	if not active:
 		return
 
@@ -733,6 +972,8 @@ func step_physics(focus_pos: Vector3, delta: float, map_time: float, local_playe
 	tram_hit_cd = maxf(0.0, tram_hit_cd - delta)
 	var s_head := fposmod(map_time * TRAIN_SPEED, LOOP_LEN)
 
+	var visible_cars: Array[Vector2] = []
+	var carried_on_train := false
 	for tc in loop_train_cars:
 		var car := tc["node"] as AnimatableBody3D
 		if not is_instance_valid(car):
@@ -742,10 +983,60 @@ func step_physics(focus_pos: Vector3, delta: float, map_time: float, local_playe
 		var pos: Vector3 = sample["pos"]
 		var dir: Vector3 = sample["dir"]
 
-		car.global_transform = Transform3D(Basis(Vector3.UP, atan2(dir.x, dir.z)), Vector3(pos.x, 0.34, pos.z))
+		var new_pos := Vector3(pos.x, 0.34, pos.z)
+		var new_yaw := atan2(dir.x, dir.z)
+		var prev_pos: Vector3 = tc.get("prev_pos", new_pos)
+		var prev_yaw: float = float(tc.get("prev_yaw", new_yaw))
+		var car_delta := new_pos - prev_pos
+		var delta_yaw := angle_difference(prev_yaw, new_yaw)
+		if car_delta.length_squared() > 9.0:
+			car_delta = Vector3.ZERO
+			delta_yaw = 0.0
+		tc["prev_pos"] = new_pos
+		tc["prev_yaw"] = new_yaw
 
 		var d_sq := Vector2(pos.x - focus_pos.x, pos.z - focus_pos.z).length_squared()
-		car.visible = (d_sq < 48.0 * 48.0)
+		var was_vis := car.visible
+		var is_vis := (d_sq < 40.0 * 40.0)
+		car.visible = is_vis
+		if not is_vis:
+			continue
+
+		car.global_transform = Transform3D(Basis(Vector3.UP, new_yaw), new_pos)
+		if not was_vis:
+			car.reset_physics_interpolation()
+		visible_cars.append(Vector2(pos.x, pos.z))
+
+		if not carried_on_train and local_player and is_instance_valid(local_player) and d_sq < 36.0:
+			var cb := local_player as CharacterBody3D
+			if cb:
+				var car_top_y := 0.34 + float(tc.get("height", 2.65))
+				var feet_y := cb.global_position.y - 1.10
+				var rel_p := cb.global_position - new_pos
+				var f_proj := rel_p.x * dir.x + rel_p.z * dir.z
+				var s_vec := Vector3(-dir.z, 0.0, dir.x)
+				var s_proj := rel_p.x * s_vec.x + rel_p.z * s_vec.z
+				var in_bounds := absf(f_proj) <= float(tc["half_len"]) + 0.35 and absf(s_proj) <= float(tc["half_w"]) + 0.35
+				var standing_on_car := false
+				if cb.is_on_floor():
+					for k in range(cb.get_slide_collision_count()):
+						var scol := cb.get_slide_collision(k)
+						if scol and scol.get_collider() == car:
+							standing_on_car = true
+							break
+					if not standing_on_car and in_bounds and absf(feet_y - car_top_y) <= 0.45:
+						standing_on_car = true
+				elif float(cb.get("train_carry_timer")) > 0.0 and cb.velocity.y <= 0.5 and in_bounds and absf(feet_y - car_top_y) <= 0.35:
+					standing_on_car = true
+				if standing_on_car:
+					var rel_prev := cb.global_position - prev_pos
+					rel_prev.y = 0.0
+					var rot_delta := rel_prev.rotated(Vector3.UP, delta_yaw) - rel_prev
+					var point_delta := Vector3(car_delta.x + rot_delta.x, 0.0, car_delta.z + rot_delta.z)
+					var point_vel := point_delta / maxf(delta, 0.0001)
+					cb.set("train_platform_vel", point_vel)
+					cb.set("train_carry_timer", 0.12)
+					carried_on_train = true
 
 		if local_player and is_instance_valid(local_player) and tram_hit_cd <= 0.0 and d_sq < 30.0:
 			var ppos := local_player.global_position
@@ -761,7 +1052,137 @@ func step_physics(focus_pos: Vector3, delta: float, map_time: float, local_playe
 					if local_player.has_method("apply_vehicle_knockback"):
 						local_player.apply_vehicle_knockback(push)
 
-func _sync_active_chunks(ccx: int, ccz: int) -> void:
+	_step_crowd_npcs(focus_pos, delta, all_players, visible_cars)
+
+var _crowd_bg_cursor: int = 0
+
+func _step_crowd_npcs(focus_pos: Vector3, delta: float, all_players: Array, visible_cars: Array[Vector2] = []) -> void:
+	if not crowd_mm or crowd_npcs.is_empty():
+		return
+
+	# Cập nhật nền nhẹ cho 90 NPC ở xa mỗi frame, luôn kiểm tra đất đi bộ để không lơ lửng trên nước
+	var total := crowd_npcs.size()
+	var bg_steps := mini(90, total)
+	var bg_dt := delta * float(total) / float(bg_steps)
+	for _k in range(bg_steps):
+		var idx := _crowd_bg_cursor % total
+		_crowd_bg_cursor += 1
+		var npc := crowd_npcs[idx]
+		var p: Vector3 = npc["pos"]
+		var dx_b := fposmod(p.x - focus_pos.x + WRAP_W * 0.5, WRAP_W) - WRAP_W * 0.5
+		var dz_b := fposmod(p.z - focus_pos.z + WRAP_D * 0.5, WRAP_D) - WRAP_D * 0.5
+		if dx_b * dx_b + dz_b * dz_b >= 42.0 * 42.0:
+			var d: Vector2 = npc["dir"]
+			var spd: float = float(npc["speed"])
+			var next_p := wrap_world_pos(Vector3(p.x + d.x * spd * bg_dt, 0.25, p.z + d.y * spd * bg_dt))
+			if _is_walkable_world(next_p):
+				npc["pos"] = next_p
+			else:
+				npc["dir"] = (-d).rotated(randf_range(-0.7, 0.7)).normalized()
+			npc["phase"] = float(npc["phase"]) + bg_dt * spd * 3.8
+
+	var vis_idx := 0
+	for npc in crowd_npcs:
+		var pos: Vector3 = npc["pos"]
+		var dx_f := fposmod(pos.x - focus_pos.x + WRAP_W * 0.5, WRAP_W) - WRAP_W * 0.5
+		var dz_f := fposmod(pos.z - focus_pos.z + WRAP_D * 0.5, WRAP_D) - WRAP_D * 0.5
+		if dx_f * dx_f + dz_f * dz_f >= 42.0 * 42.0:
+			continue
+		if vis_idx >= crowd_vis_cap:
+			break
+
+		var render_pos := Vector3(focus_pos.x + dx_f, pos.y, focus_pos.z + dz_f)
+		var vel: Vector3 = npc["vel"]
+		var dir: Vector2 = npc["dir"]
+		var knock_t: float = float(npc["knock_t"])
+		var hit_cd: float = maxf(0.0, float(npc["hit_cd"]) - delta)
+		var tilt: float = float(npc["tilt"])
+
+		if knock_t > 0.0:
+			knock_t = maxf(0.0, knock_t - delta)
+			vel.y -= 22.0 * delta
+			var next_pos := pos + vel * delta
+			var wrapped_next := wrap_world_pos(next_pos)
+			if _is_walkable_world(wrapped_next):
+				pos = wrapped_next
+			else:
+				pos.y = next_pos.y
+				vel.x = -vel.x * 0.4
+				vel.z = -vel.z * 0.4
+			if pos.y <= 0.25:
+				pos.y = 0.25
+				vel.y = 0.0
+				vel.x *= 0.72
+				vel.z *= 0.72
+			tilt = lerpf(tilt, 1.35 if knock_t > 0.15 else 0.0, minf(1.0, 12.0 * delta))
+		else:
+			tilt = lerpf(tilt, 0.0, minf(1.0, 14.0 * delta))
+			var turn_cd: float = float(npc["turn_cd"]) - delta
+			if turn_cd <= 0.0:
+				turn_cd = randf_range(1.8, 4.8)
+				dir = dir.rotated(randf_range(-1.4, 1.4)).normalized()
+			npc["turn_cd"] = turn_cd
+
+			for p_node in all_players:
+				if is_instance_valid(p_node) and p_node is Node3D:
+					var pp := (p_node as Node3D).global_position
+					var dp := Vector2(render_pos.x - pp.x, render_pos.z - pp.z)
+					var d2 := dp.length_squared()
+					if d2 < 1.1 and hit_cd <= 0.0:
+						var away := dp.normalized() if d2 > 0.001 else Vector2(1.0, 0.0)
+						vel = Vector3(away.x * 7.5, 4.2, away.y * 7.5)
+						knock_t = 0.65
+						hit_cd = 0.85
+						break
+					elif d2 < 9.0:
+						dir = dir.lerp(dp.normalized(), minf(1.0, 4.0 * delta)).normalized()
+
+			if hit_cd <= 0.0 and not visible_cars.is_empty():
+				for cpos in visible_cars:
+					var dc := Vector2(render_pos.x - cpos.x, render_pos.z - cpos.y)
+					if dc.length_squared() < 9.5:
+						var away := dc.normalized() if dc.length_squared() > 0.001 else Vector2(0.0, 1.0)
+						vel = Vector3(away.x * 11.0, 6.2, away.y * 11.0)
+						knock_t = 0.95
+						hit_cd = 1.1
+						break
+
+			var spd: float = float(npc["speed"])
+			var step_p := wrap_world_pos(Vector3(pos.x + dir.x * spd * delta, 0.25, pos.z + dir.y * spd * delta))
+			if _is_walkable_world(step_p):
+				pos = step_p
+			else:
+				dir = (-dir).rotated(randf_range(-0.85, 0.85)).normalized()
+				pos.y = 0.25
+
+		var yaw := float(npc["yaw"])
+		if knock_t <= 0.0:
+			yaw = lerp_angle(yaw, atan2(-dir.x, -dir.y), minf(1.0, 10.0 * delta))
+		var ph: float = float(npc["phase"]) + delta * float(npc["speed"]) * 3.8
+
+		npc["pos"] = pos
+		npc["vel"] = vel
+		npc["dir"] = dir
+		npc["yaw"] = yaw
+		npc["tilt"] = tilt
+		npc["phase"] = ph
+		npc["knock_t"] = knock_t
+		npc["hit_cd"] = hit_cd
+
+		dx_f = fposmod(pos.x - focus_pos.x + WRAP_W * 0.5, WRAP_W) - WRAP_W * 0.5
+		dz_f = fposmod(pos.z - focus_pos.z + WRAP_D * 0.5, WRAP_D) - WRAP_D * 0.5
+		render_pos = Vector3(focus_pos.x + dx_f, pos.y, focus_pos.z + dz_f)
+
+		var basis := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, tilt)
+		crowd_mm.set_instance_transform(vis_idx, Transform3D(basis, render_pos))
+		crowd_mm.set_instance_color(vis_idx, npc["col"] as Color)
+		var amp := 0.2 if knock_t > 0.0 else 1.0
+		crowd_mm.set_instance_custom_data(vis_idx, Color(ph, amp, 0.0, 0.0))
+		vis_idx += 1
+
+	crowd_mm.visible_instance_count = vis_idx
+
+func _sync_active_chunks(ccx: int, ccz: int, immediate: bool = false) -> void:
 	var wanted: Dictionary = {}
 	for dx in range(-1, 2):
 		for dz in range(-1, 2):
@@ -769,22 +1190,66 @@ func _sync_active_chunks(ccx: int, ccz: int) -> void:
 			var cz := ccz + dz
 			wanted["%d_%d" % [cx, cz]] = Vector2i(cx, cz)
 
-	for key in loaded_chunks.keys():
-		if not wanted.has(key):
-			var old: Variant = loaded_chunks[key]
-			if is_instance_valid(old):
-				(old as Node3D).queue_free()
-			loaded_chunks.erase(key)
-			for i in range(chunk_boats.size() - 1, -1, -1):
-				if str(chunk_boats[i].get("key", "")) == str(key):
-					chunk_boats.remove_at(i)
-
+	# Tái sử dụng ngay các chunk cùng mẫu (wcx, wcz) khi đi qua ranh giới hình xuyến -> 0 khựng hình!
+	var missing_keys: Array[String] = []
 	for key in wanted.keys():
 		if not loaded_chunks.has(key):
-			var c: Vector2i = wanted[key]
-			var chunk_node := _build_chunk(c.x, c.y, key)
-			chunks_root.add_child(chunk_node)
-			loaded_chunks[key] = chunk_node
+			missing_keys.append(str(key))
+
+	var reusable_by_wrap: Dictionary = {}
+	for old_key in loaded_chunks.keys():
+		if not wanted.has(old_key):
+			var parts := str(old_key).split("_")
+			var ocx := int(parts[0])
+			var ocz := int(parts[1])
+			var wk := "%d_%d" % [_wrap_chunk_x(ocx), _wrap_chunk_z(ocz)]
+			reusable_by_wrap[wk] = str(old_key)
+
+	var still_missing: Array[String] = []
+	for new_key in missing_keys:
+		var nc: Vector2i = wanted[new_key]
+		var wk := "%d_%d" % [_wrap_chunk_x(nc.x), _wrap_chunk_z(nc.y)]
+		if reusable_by_wrap.has(wk):
+			var old_key: String = str(reusable_by_wrap[wk])
+			reusable_by_wrap.erase(wk)
+			var chunk_node := loaded_chunks[old_key] as Node3D
+			loaded_chunks.erase(old_key)
+			if is_instance_valid(chunk_node):
+				var new_origin := Vector3(float(nc.x) * CHUNK_SIZE, 0.0, float(nc.y) * CHUNK_SIZE)
+				var delta_origin := new_origin - chunk_node.position
+				chunk_node.position = new_origin
+				loaded_chunks[new_key] = chunk_node
+				for b in chunk_boats:
+					if str(b.get("key", "")) == old_key:
+						b["key"] = new_key
+						b["base"] = (b["base"] as Vector3) + delta_origin
+			else:
+				still_missing.append(new_key)
+		else:
+			still_missing.append(new_key)
+
+	for old_key in loaded_chunks.keys():
+		if not wanted.has(old_key):
+			var old: Variant = loaded_chunks[old_key]
+			if is_instance_valid(old):
+				(old as Node3D).queue_free()
+			loaded_chunks.erase(old_key)
+			for i in range(chunk_boats.size() - 1, -1, -1):
+				if str(chunk_boats[i].get("key", "")) == str(old_key):
+					chunk_boats.remove_at(i)
+
+	# Xây tối đa 1 chunk mới mỗi frame khi đang đi để tránh khựng hình
+	var built := 0
+	has_pending_chunks = false
+	for key in still_missing:
+		if not immediate and built >= 1:
+			has_pending_chunks = true
+			break
+		var c: Vector2i = wanted[key]
+		var chunk_node := _build_chunk(c.x, c.y, key)
+		chunks_root.add_child(chunk_node)
+		loaded_chunks[key] = chunk_node
+		built += 1
 
 func get_safe_spawn_near(target_pos: Vector3) -> Vector3:
 	var cx := roundi(target_pos.x / CHUNK_SIZE)
@@ -799,6 +1264,54 @@ func get_safe_spawn_near(target_pos: Vector3) -> Vector3:
 	return base + Vector3(randf_range(-2.8, 2.8), 0.0, randf_range(-2.8, 2.8))
 
 # ==================== .GLB LOADER & TỐI ƯU ANDROID ====================
+
+
+func _collect_meshes_recursive(node: Node, xform: Transform3D, by_mat: Dictionary) -> void:
+	var cur := xform
+	if node is Node3D:
+		cur = xform * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for s in range(mi.mesh.get_surface_count()):
+				var mat := mi.get_active_material(s)
+				var mkey := mat.get_instance_id() if mat != null else 0
+				if not by_mat.has(mkey):
+					by_mat[mkey] = {"mat": mat, "st": SurfaceTool.new()}
+					(by_mat[mkey]["st"] as SurfaceTool).begin(Mesh.PRIMITIVE_TRIANGLES)
+				var st: SurfaceTool = by_mat[mkey]["st"]
+				var mdt := MeshDataTool.new()
+				var am := ArrayMesh.new()
+				am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, mi.mesh.surface_get_arrays(s))
+				if mdt.create_from_surface(am, 0) == OK:
+					var nmat := cur.basis.inverse().transposed()
+					for f in range(mdt.get_face_count()):
+						for k in range(3):
+							var vi := mdt.get_face_vertex(f, k)
+							st.set_normal((nmat * mdt.get_vertex_normal(vi)).normalized())
+							st.set_uv(mdt.get_vertex_uv(vi))
+							st.add_vertex(cur * mdt.get_vertex(vi))
+	for ch in node.get_children():
+		_collect_meshes_recursive(ch, cur, by_mat)
+
+func _bake_node_to_single_mesh(holder: Node3D) -> Node3D:
+	var by_mat: Dictionary = {}
+	_collect_meshes_recursive(holder, Transform3D.IDENTITY, by_mat)
+	if by_mat.is_empty():
+		return holder
+	var merged := ArrayMesh.new()
+	var mats: Array[Material] = []
+	for mkey in by_mat.keys():
+		var st: SurfaceTool = by_mat[mkey]["st"]
+		st.commit(merged)
+		mats.append(by_mat[mkey]["mat"])
+	var out_mi := MeshInstance3D.new()
+	out_mi.mesh = merged
+	for s in range(mats.size()):
+		if mats[s] != null:
+			out_mi.set_surface_override_material(s, mats[s])
+	holder.queue_free()
+	return out_mi
 
 func _load_glb_scene(filename: String) -> PackedScene:
 	var path := ASSET_DIR + filename

@@ -67,6 +67,9 @@ var shadow_has_ground: bool = true
 var shadow_ray_timer: float = 0.0
 var last_platform_vel: Vector3 = Vector3.ZERO
 var air_carry_vel: Vector3 = Vector3.ZERO
+var train_platform_vel: Vector3 = Vector3.ZERO
+var train_carry_timer: float = 0.0
+var active_platform_vel: Vector3 = Vector3.ZERO
 
 var mic_enabled: bool = false
 var voice_3d: AudioStreamPlayer3D
@@ -111,6 +114,9 @@ var cached_is_ally: bool = false
 var name_cache_timer: float = 0.0
 
 var current_body_color: Color = Color(0.0, 0.92, 1.0)
+var hat_holder: Node3D
+var hat_nodes: Array[Node3D] = []
+var current_hat_idx: int = 0
 
 var jumps_left: int = 2
 var was_space_pressed: bool = false
@@ -136,6 +142,10 @@ func _enter_tree() -> void:
 
 func _ready() -> void:
 	platform_on_leave = CharacterBody3D.PLATFORM_ON_LEAVE_DO_NOTHING
+	floor_snap_length = 0.2
+	floor_stop_on_slope = true
+	collision_mask = 3
+	platform_floor_layers = 1
 	main_node = get_node_or_null("/root/Main")
 	touch_hud = get_node_or_null("/root/Main/GameHUD/TouchHUD")
 
@@ -152,8 +162,11 @@ func _ready() -> void:
 	net_rot_y = rotation.y
 	prev_yaw = rotation.y
 	_apply_stickman_style()
+	_build_hats()
 	if main_node and main_node.player_colors.has(name.to_int()):
 		set_player_color_idx(int(main_node.player_colors[name.to_int()]))
+	if main_node and main_node.player_hats.has(name.to_int()):
+		set_player_hat_idx(int(main_node.player_hats[name.to_int()]))
 	_build_voice_chat()
 	_build_weapons()
 	_build_hp_bar()
@@ -216,9 +229,216 @@ func set_player_color_idx(c_idx: int) -> void:
 	var body_mat := _make_cartoon_mat(chosen_color, 0.025)
 	for node in visuals.find_children("*", "MeshInstance3D", true, false):
 		if node is MeshInstance3D:
-			if weapon_holder and weapon_holder.is_ancestor_of(node):
+			if (weapon_holder and weapon_holder.is_ancestor_of(node)) or (hat_holder and hat_holder.is_ancestor_of(node)):
 				continue
 			node.material_override = body_mat
+
+@rpc("authority", "call_local", "reliable")
+func set_player_hat_idx(h_idx: int) -> void:
+	current_hat_idx = clampi(h_idx, 0, 4)
+	for i in range(hat_nodes.size()):
+		hat_nodes[i].visible = (i == current_hat_idx - 1)
+
+
+func _baker_crown_pt(u: float, theta: float) -> Dictionary:
+	var seam := absf(sin(4.0 * theta))
+	var front_w := maxf(0.0, cos(theta))
+	var puff_u := sin(u * PI * 0.85)
+	var rx := 0.252 * cos(u * PI * 0.5) + 0.056 * puff_u * (1.0 - 0.35 * u)
+	var rz := 0.270 * cos(u * PI * 0.5) + 0.070 * puff_u * (1.0 - 0.28 * u)
+	if u >= 0.999:
+		rx = 0.0
+		rz = 0.0
+	var panel_scale := 1.0 + 0.028 * (seam - 0.4) * sin(u * PI)
+	var x := rx * panel_scale * sin(theta)
+	var z_off := -0.052 * (1.0 - u) * sin(u * PI * 0.75 + 0.15) + 0.028 * u
+	var z := -rz * panel_scale * cos(theta) + z_off
+	var y := 0.052 + 0.205 * sin(u * PI * 0.5) - 0.024 * front_w * (1.0 - u)
+	var p := Vector3(x, y, z)
+	# Giữ khoảng hở an toàn ngoài đầu + viền đen (r = 0.22 + 0.025 = 0.245) để không bị xuyên đầu
+	var d := p.length()
+	if d < 0.254 and d > 0.001:
+		p = p * (0.254 / d)
+	var shade := 0.82 + 0.22 * seam + 0.08 * u
+	var col := Color(0.45 * shade, 0.26 * shade, 0.15 * shade, 1.0)
+	return {"pos": p, "col": col}
+
+func _build_baker_boy_crown_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rings := 12
+	var segs := 32
+	for i in range(rings):
+		var u0 := float(i) / float(rings)
+		var u1 := float(i + 1) / float(rings)
+		for j in range(segs):
+			var t0 := (float(j) / float(segs)) * TAU
+			var t1 := (float(j + 1) / float(segs)) * TAU
+			var p00 := _baker_crown_pt(u0, t0)
+			var p10 := _baker_crown_pt(u1, t0)
+			var p01 := _baker_crown_pt(u0, t1)
+			var p11 := _baker_crown_pt(u1, t1)
+			# CW winding cho mặt ngoài của Godot
+			st.set_color(p00["col"]); st.add_vertex(p00["pos"])
+			st.set_color(p01["col"]); st.add_vertex(p01["pos"])
+			st.set_color(p10["col"]); st.add_vertex(p10["pos"])
+			st.set_color(p01["col"]); st.add_vertex(p01["pos"])
+			st.set_color(p11["col"]); st.add_vertex(p11["pos"])
+			st.set_color(p10["col"]); st.add_vertex(p10["pos"])
+	st.generate_normals()
+	return st.commit()
+
+func _build_baker_boy_brim_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs := 14
+	var max_ang := deg_to_rad(62.0)
+	var thick := 0.015
+	for j in range(segs):
+		var t0 := lerpf(-max_ang, max_ang, float(j) / float(segs))
+		var t1 := lerpf(-max_ang, max_ang, float(j + 1) / float(segs))
+		var ext0 := 0.075 * pow(maxf(0.0, cos(t0 * 1.4)), 0.72)
+		var ext1 := 0.075 * pow(maxf(0.0, cos(t1 * 1.4)), 0.72)
+		var r_in := 0.244
+		var r_out0 := r_in + ext0
+		var r_out1 := r_in + ext1
+		var y_in := 0.042
+		var y_out0 := 0.024 + 0.016 * (1.0 - cos(t0 * 1.4))
+		var y_out1 := 0.024 + 0.016 * (1.0 - cos(t1 * 1.4))
+		var i0_t := Vector3(r_in * sin(t0), y_in, -r_in * cos(t0) - 0.015)
+		var i1_t := Vector3(r_in * sin(t1), y_in, -r_in * cos(t1) - 0.015)
+		var o0_t := Vector3(r_out0 * sin(t0), y_out0, -r_out0 * cos(t0) - 0.015)
+		var o1_t := Vector3(r_out1 * sin(t1), y_out1, -r_out1 * cos(t1) - 0.015)
+		var i0_b := i0_t - Vector3(0.0, thick, 0.0)
+		var i1_b := i1_t - Vector3(0.0, thick, 0.0)
+		var o0_b := o0_t - Vector3(0.0, thick, 0.0)
+		var o1_b := o1_t - Vector3(0.0, thick, 0.0)
+		# Top (CW từ trên nhìn xuống)
+		st.add_vertex(i0_t); st.add_vertex(o0_t); st.add_vertex(i1_t)
+		st.add_vertex(o0_t); st.add_vertex(o1_t); st.add_vertex(i1_t)
+		# Bottom
+		st.add_vertex(i0_b); st.add_vertex(i1_b); st.add_vertex(o0_b)
+		st.add_vertex(i1_b); st.add_vertex(o1_b); st.add_vertex(o0_b)
+		# Front edge
+		st.add_vertex(o0_t); st.add_vertex(o0_b); st.add_vertex(o1_t)
+		st.add_vertex(o0_b); st.add_vertex(o1_b); st.add_vertex(o1_t)
+	st.generate_normals()
+	return st.commit()
+
+func _add_hat_part(parent: Node3D, mesh: Mesh, pos: Vector3, mat: Material, rot_deg: Vector3 = Vector3.ZERO) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	mi.material_override = mat
+	parent.add_child(mi)
+
+func _build_hats() -> void:
+	hat_holder = Node3D.new()
+	hat_holder.name = "HatHolder"
+	head_pivot.add_child(hat_holder)
+	hat_nodes.clear()
+
+	# 1. Mũ lưỡi trai (Baseball cap)
+	var cap := Node3D.new()
+	var cap_mat := _make_cartoon_mat(Color(0.14, 0.36, 0.85), 0.015)
+	var cap_brim_mat := _make_cartoon_mat(Color(0.10, 0.25, 0.65), 0.015)
+	var cap_btn_mat := _make_cartoon_mat(Color(0.95, 0.95, 0.98), 0.012)
+	var cap_crown := SphereMesh.new()
+	cap_crown.radius = 0.23
+	cap_crown.height = 0.26
+	_add_hat_part(cap, cap_crown, Vector3(0.0, 0.11, 0.0), cap_mat)
+	var cap_brim := BoxMesh.new()
+	cap_brim.size = Vector3(0.30, 0.028, 0.24)
+	_add_hat_part(cap, cap_brim, Vector3(0.0, 0.11, -0.22), cap_brim_mat, Vector3(8.0, 0.0, 0.0))
+	var cap_btn := SphereMesh.new()
+	cap_btn.radius = 0.032
+	cap_btn.height = 0.045
+	_add_hat_part(cap, cap_btn, Vector3(0.0, 0.245, 0.0), cap_btn_mat)
+	cap.visible = false
+	hat_holder.add_child(cap)
+	hat_nodes.append(cap)
+
+	# 2. Mũ Fedora
+	var fedora := Node3D.new()
+	var fed_mat := _make_cartoon_mat(Color(0.24, 0.20, 0.18), 0.015)
+	var fed_band_mat := _make_cartoon_mat(Color(0.68, 0.14, 0.16), 0.012)
+	var fed_brim := CylinderMesh.new()
+	fed_brim.top_radius = 0.38
+	fed_brim.bottom_radius = 0.39
+	fed_brim.height = 0.026
+	_add_hat_part(fedora, fed_brim, Vector3(0.0, 0.145, 0.0), fed_mat)
+	var fed_crown := CylinderMesh.new()
+	fed_crown.top_radius = 0.185
+	fed_crown.bottom_radius = 0.23
+	fed_crown.height = 0.18
+	_add_hat_part(fedora, fed_crown, Vector3(0.0, 0.24, 0.0), fed_mat)
+	var fed_band := CylinderMesh.new()
+	fed_band.top_radius = 0.233
+	fed_band.bottom_radius = 0.235
+	fed_band.height = 0.042
+	_add_hat_part(fedora, fed_band, Vector3(0.0, 0.175, 0.0), fed_band_mat)
+	fedora.visible = false
+	hat_holder.add_child(fedora)
+	hat_nodes.append(fedora)
+
+	# 3. Mũ Baker boy 8 múi (phong cách Peaky Blinders / Bóng ma Anh Quốc)
+	var baker := Node3D.new()
+	baker.position = Vector3(0.0, 0.015, 0.0)
+	baker.rotation_degrees = Vector3(-8.0, 0.0, 0.0)
+	var bak_outline := StandardMaterial3D.new()
+	bak_outline.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bak_outline.albedo_color = Color.BLACK
+	bak_outline.cull_mode = BaseMaterial3D.CULL_FRONT
+	bak_outline.grow = true
+	bak_outline.grow_amount = 0.012
+	var bak_mat := StandardMaterial3D.new()
+	bak_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bak_mat.vertex_color_use_as_albedo = true
+	bak_mat.next_pass = bak_outline
+	var bak_brim_mat := _make_cartoon_mat(Color(0.34, 0.19, 0.11), 0.011)
+	_add_hat_part(baker, _build_baker_boy_crown_mesh(), Vector3.ZERO, bak_mat)
+	_add_hat_part(baker, _build_baker_boy_brim_mesh(), Vector3.ZERO, bak_brim_mat)
+	var bak_btn := SphereMesh.new()
+	bak_btn.radius = 0.024
+	bak_btn.height = 0.018
+	_add_hat_part(baker, bak_btn, Vector3(0.0, 0.258, 0.028), bak_brim_mat)
+	baker.visible = false
+	hat_holder.add_child(baker)
+	hat_nodes.append(baker)
+
+	# 4. Mũ Công an (Kê-pi xanh rêu, lưỡi trai đen, viền & sao vàng)
+	var police := Node3D.new()
+	var pol_mat := _make_cartoon_mat(Color(0.14, 0.34, 0.18), 0.015)
+	var pol_band_mat := _make_cartoon_mat(Color(0.75, 0.14, 0.14), 0.012)
+	var pol_gold_mat := _make_cartoon_mat(Color(1.0, 0.82, 0.18), 0.012)
+	var pol_visor_mat := _make_cartoon_mat(Color(0.08, 0.08, 0.10), 0.014)
+	var pol_base := CylinderMesh.new()
+	pol_base.top_radius = 0.228
+	pol_base.bottom_radius = 0.228
+	pol_base.height = 0.075
+	_add_hat_part(police, pol_base, Vector3(0.0, 0.15, 0.0), pol_band_mat)
+	var pol_top := CylinderMesh.new()
+	pol_top.top_radius = 0.295
+	pol_top.bottom_radius = 0.228
+	pol_top.height = 0.105
+	_add_hat_part(police, pol_top, Vector3(0.0, 0.235, 0.015), pol_mat, Vector3(7.0, 0.0, 0.0))
+	var pol_cord := CylinderMesh.new()
+	pol_cord.top_radius = 0.234
+	pol_cord.bottom_radius = 0.234
+	pol_cord.height = 0.022
+	_add_hat_part(police, pol_cord, Vector3(0.0, 0.125, 0.0), pol_gold_mat)
+	var pol_visor := BoxMesh.new()
+	pol_visor.size = Vector3(0.30, 0.026, 0.20)
+	_add_hat_part(police, pol_visor, Vector3(0.0, 0.11, -0.21), pol_visor_mat, Vector3(12.0, 0.0, 0.0))
+	var pol_badge := CylinderMesh.new()
+	pol_badge.top_radius = 0.048
+	pol_badge.bottom_radius = 0.048
+	pol_badge.height = 0.024
+	_add_hat_part(police, pol_badge, Vector3(0.0, 0.215, -0.245), pol_gold_mat, Vector3(90.0, 0.0, 0.0))
+	police.visible = false
+	hat_holder.add_child(police)
+	hat_nodes.append(police)
 
 func _build_hp_bar() -> void:
 	var sh := Shader.new()
@@ -603,7 +823,7 @@ func _update_shadow_ground(delta: float, is_shanghai: bool) -> void:
 	var space := get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.create(global_position, global_position + Vector3(0.0, -8.0, 0.0))
 	q.exclude = [get_rid()]
-	q.collision_mask = 1
+	q.collision_mask = 3
 	var res := space.intersect_ray(q)
 	if not res.is_empty() and float(res["position"].y) > -0.1:
 		shadow_has_ground = true
@@ -641,23 +861,24 @@ func _physics_process(delta: float) -> void:
 		jumps_left = 2
 	elif was_on_floor and jumps_left == 2:
 		jumps_left = 1
-	if on_floor and not was_on_floor:
-		if air_carry_vel.length_squared() > 0.01:
-			velocity.x -= air_carry_vel.x
-			velocity.z -= air_carry_vel.z
-			air_carry_vel = Vector3.ZERO
-		_play_land_squash.rpc()
-	elif was_on_floor and not on_floor and velocity.y <= 0.0 and last_platform_vel.length_squared() > 0.25:
-		air_carry_vel = last_platform_vel
-		velocity.x += air_carry_vel.x
-		velocity.z += air_carry_vel.z
-	was_on_floor = on_floor
 
-	if on_floor:
+	if train_carry_timer > 0.0:
+		train_carry_timer = maxf(0.0, train_carry_timer - delta)
+		if on_floor:
+			last_platform_vel = train_platform_vel
+			air_carry_vel = Vector3.ZERO
+	elif on_floor:
 		var pv := get_platform_velocity()
 		pv.y = 0.0
 		last_platform_vel = pv if pv.length_squared() > 0.25 else Vector3.ZERO
 		air_carry_vel = Vector3.ZERO
+
+	if on_floor and not was_on_floor:
+		air_carry_vel = Vector3.ZERO
+		_play_land_squash.rpc()
+	elif was_on_floor and not on_floor and velocity.y <= 0.0 and last_platform_vel.length_squared() > 0.25:
+		air_carry_vel = last_platform_vel
+	was_on_floor = on_floor
 
 	if not on_floor:
 		velocity.y -= gravity * delta
@@ -690,13 +911,13 @@ func _physics_process(delta: float) -> void:
 	was_space_pressed = space_now
 
 	if (space_just or touch_jump) and bind_mode != 1 and jumps_left > 0:
-		var is_first_jump := on_floor
+		var is_first_jump := on_floor or train_carry_timer > 0.0
 		jumps_left -= 1
 		velocity.y = jump_velocity if is_first_jump else jump_velocity * 0.92
 		if is_first_jump and last_platform_vel.length_squared() > 0.25:
 			air_carry_vel = last_platform_vel
-			velocity.x += air_carry_vel.x
-			velocity.z += air_carry_vel.z
+			train_carry_timer = 0.0
+			on_floor = false
 		elif not is_first_jump:
 			_play_land_squash.rpc()
 		_play_sfx("jump")
@@ -715,12 +936,22 @@ func _physics_process(delta: float) -> void:
 	if dash_timer <= 0.0:
 		var cur_speed := speed * (0.6 if is_blocking else 1.0)
 		var direction := (transform.basis * Vector3(input_dir.x, 0, input_dir.y)).normalized()
-		var carry := Vector3.ZERO if on_floor else air_carry_vel
-		var accel := (11.0 if direction else 7.5) if on_floor else (8.0 if carry.length_squared() > 0.25 else (6.0 if direction else 3.5))
-		var target_vx := direction.x * cur_speed + carry.x
-		var target_vz := direction.z * cur_speed + carry.z
-		velocity.x = move_toward(velocity.x, target_vx, cur_speed * accel * delta)
-		velocity.z = move_toward(velocity.z, target_vz, cur_speed * accel * delta)
+		var carry := Vector3.ZERO
+		if on_floor and train_carry_timer > 0.0:
+			carry = train_platform_vel
+		elif not on_floor:
+			carry = air_carry_vel
+
+		var rel_vx := velocity.x - active_platform_vel.x
+		var rel_vz := velocity.z - active_platform_vel.z
+		var accel := (11.0 if direction else 7.5) if on_floor else (6.0 if direction else (1.5 if carry.length_squared() > 0.25 else 3.5))
+		rel_vx = move_toward(rel_vx, direction.x * cur_speed, cur_speed * accel * delta)
+		rel_vz = move_toward(rel_vz, direction.z * cur_speed, cur_speed * accel * delta)
+		velocity.x = rel_vx + carry.x
+		velocity.z = rel_vz + carry.z
+		active_platform_vel = carry
+	else:
+		active_platform_vel = Vector3.ZERO
 
 	move_and_slide()
 
@@ -729,6 +960,7 @@ func _physics_process(delta: float) -> void:
 		if wrapped != global_position:
 			var delta_wrap := wrapped - global_position
 			global_position = wrapped
+			reset_physics_interpolation()
 			if bind_mode > 0:
 				bind_anchor += delta_wrap
 			if shield_flying:
@@ -771,17 +1003,20 @@ func _physics_process(delta: float) -> void:
 		sync_timer = 0.0
 		var am_air := not on_floor
 		var c_hid := card_respawn_timer > 0.0
+		var net_vel := velocity - active_platform_vel
 		if multiplayer.is_server():
 			for pid in multiplayer.get_peers():
-				_apply_net_state.rpc_id(pid, global_position, velocity, rotation.y, hp, weapon_id, is_blocking, am_air, shield_flying, shield_world_pos, card_color, card_flying, card_world_pos, c_hid, bind_mode, bind_anchor)
+				_apply_net_state.rpc_id(pid, global_position, net_vel, rotation.y, hp, weapon_id, is_blocking, am_air, shield_flying, shield_world_pos, card_color, card_flying, card_world_pos, c_hid, bind_mode, bind_anchor)
 		else:
-			_relay_state_to_host.rpc_id(1, global_position, velocity, rotation.y, hp, weapon_id, is_blocking, am_air, shield_flying, shield_world_pos, card_color, card_flying, card_world_pos, c_hid, bind_mode, bind_anchor)
+			_relay_state_to_host.rpc_id(1, global_position, net_vel, rotation.y, hp, weapon_id, is_blocking, am_air, shield_flying, shield_world_pos, card_color, card_flying, card_world_pos, c_hid, bind_mode, bind_anchor)
 
 func apply_vehicle_knockback(push_vel: Vector3) -> void:
 	if not is_multiplayer_authority():
 		return
 	air_carry_vel = Vector3.ZERO
 	last_platform_vel = Vector3.ZERO
+	active_platform_vel = Vector3.ZERO
+	train_carry_timer = 0.0
 	velocity = push_vel
 	_play_hit_wobble.rpc()
 	_show_status.rpc("LENG KENG!")
@@ -879,7 +1114,7 @@ func _spring(s: Vector2, target: float, stiffness: float, damping: float, dt: fl
 func _animate_floppy_spring(delta: float) -> void:
 	var dt := minf(maxf(delta, 0.0004), 0.05)
 
-	var target_vel := velocity if is_multiplayer_authority() else puppet_vel
+	var target_vel := (velocity - active_platform_vel) if is_multiplayer_authority() else puppet_vel
 	smooth_vel = smooth_vel.lerp(target_vel, minf(1.0, 18.0 * dt))
 
 	var local_vel := global_transform.basis.inverse() * smooth_vel
@@ -1214,6 +1449,8 @@ func _respawn() -> void:
 	last_attacker_id = 0
 	air_carry_vel = Vector3.ZERO
 	last_platform_vel = Vector3.ZERO
+	active_platform_vel = Vector3.ZERO
+	train_carry_timer = 0.0
 	velocity = Vector3.ZERO
 	if main_node and main_node.has_method("get_safe_spawn_position"):
 		position = main_node.get_safe_spawn_position(self)
@@ -1447,6 +1684,7 @@ func apply_card_hit(c_col: int, push_dir: Vector3, attacker_path: NodePath, atta
 	elif c_col == CardColor.PURPLE:
 		var my_old_pos := global_position
 		global_position = thrower_pos
+		reset_physics_interpolation()
 		air_carry_vel = Vector3.ZERO
 		velocity = Vector3.ZERO
 		_play_sfx("parry")
@@ -1459,6 +1697,7 @@ func complete_card_swap(new_pos: Vector3) -> void:
 	if not is_multiplayer_authority():
 		return
 	global_position = new_pos
+	reset_physics_interpolation()
 	air_carry_vel = Vector3.ZERO
 	velocity = Vector3.ZERO
 	_play_sfx("parry")
