@@ -12,8 +12,12 @@ config_version=5
 
 config/name="stickman-3d-lan"
 run/main_scene="uid://syx5sg6la8x4"
-config/features=PackedStringArray("4.7", "Mobile")
+config/features=PackedStringArray("4.8", "Mobile")
 config/icon="res://icon.svg"
+
+[audio]
+
+driver/enable_input=true
 
 [display]
 
@@ -27,5 +31,6 @@ window/stretch/aspect="expand"
 [rendering]
 
 rendering_device/driver.windows="d3d12"
-renderer/rendering_method="mobile"
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
