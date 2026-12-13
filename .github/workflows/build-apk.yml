@@ -17,24 +17,31 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Copy export templates
+      - name: Setup Godot config, templates & keystore
         run: |
-          mkdir -p ~/.local/share/godot/export_templates
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
           cp -r /root/.local/share/godot/export_templates/* ~/.local/share/godot/export_templates/ || true
+          cp -r /root/.config/godot/* ~/.config/godot/ || true
 
-      - name: Create debug keystore and credentials
-        run: |
+          if ! ls ~/.config/godot/editor_settings-4*.tres >/dev/null 2>&1; then
+            printf '[gd_resource type="EditorSettings" format=3]\n[resource]\n' > ~/.config/godot/editor_settings-4.7.tres
+          fi
+
+          JAVA_PATH=$(dirname $(dirname $(readlink -f $(which java))))
+          KEYSTORE_PATH="$PWD/debug.keystore"
           keytool -keyalg RSA -genkeypair -alias androiddebugkey \
-            -keypass android -keystore debug.keystore -storepass android \
+            -keypass android -keystore "$KEYSTORE_PATH" -storepass android \
             -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
-          mkdir -p ~/.config/godot
-          cat << 'EOF' > ~/.config/godot/editor_settings-4.tres
-          [gd_resource type="EditorSettings" format=3]
-          [resource]
-          export/android/debug_keystore = "debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
-          EOF
+
+          for f in ~/.config/godot/editor_settings-4*.tres; do
+            echo "export/android/java_sdk_path = \"$JAVA_PATH\"" >> "$f"
+            if [ -d /usr/lib/android-sdk ]; then
+              echo 'export/android/android_sdk_path = "/usr/lib/android-sdk"' >> "$f"
+            fi
+            echo "export/android/debug_keystore = \"$KEYSTORE_PATH\"" >> "$f"
+            echo 'export/android/debug_keystore_user = "androiddebugkey"' >> "$f"
+            echo 'export/android/debug_keystore_pass = "android"' >> "$f"
+          done
 
       - name: Import resources & Export APK
         run: |
