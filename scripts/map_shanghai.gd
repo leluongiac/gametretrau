@@ -706,6 +706,7 @@ func _build_20_car_train() -> void:
 		car.global_transform = Transform3D(Basis(Vector3.UP, atan2(init_d.x, init_d.z)), init_pos)
 		loop_train_cars.append({
 			"node": car,
+			"col": col,
 			"s_offset": s_center,
 			"half_len": fsize.z * 0.5,
 			"half_w": fsize.x * 0.5,
@@ -998,11 +999,16 @@ func step_physics(focus_pos: Vector3, delta: float, map_time: float, local_playe
 		var d_sq := Vector2(pos.x - focus_pos.x, pos.z - focus_pos.z).length_squared()
 		var was_vis := car.visible
 		var is_vis := (d_sq < 40.0 * 40.0)
+		var col := tc.get("col") as CollisionShape3D
 		car.visible = is_vis
 		if not is_vis:
+			if col and not col.disabled:
+				col.disabled = true
 			continue
 
 		car.global_transform = Transform3D(Basis(Vector3.UP, new_yaw), new_pos)
+		if col and col.disabled:
+			col.disabled = false
 		if not was_vis:
 			car.reset_physics_interpolation()
 		visible_cars.append(Vector2(pos.x, pos.z))
