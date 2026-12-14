@@ -43,6 +43,16 @@ jobs:
             echo 'export/android/debug_keystore_pass = "android"' >> "$f"
           done
 
+          # Cho Godot mượn tạm keystore vừa tạo để vượt qua bước --export-release
+          # (chữ ký Release thật sẽ được andress ký lại ở bước sau)
+          if [ -f export_presets.cfg ]; then
+            sed -i \
+              -e "s|^keystore/release=.*|keystore/release=\"$KEYSTORE_PATH\"|" \
+              -e 's|^keystore/release_user=.*|keystore/release_user="androiddebugkey"|' \
+              -e 's|^keystore/release_password=.*|keystore/release_password="android"|' \
+              export_presets.cfg
+          fi
+
       - name: Import resources & Export APK
         run: |
           mkdir -p build
@@ -65,13 +75,17 @@ jobs:
           KEY_PEM_B64: ${{ secrets.ANDROID_KEY_PEM_B64 }}
           CERT_PEM_B64: ${{ secrets.ANDROID_CERT_PEM_B64 }}
         run: |
-          echo "$KEY_PEM_B64" | base64 -d > /tmp/release.key.pem
-          echo "$CERT_PEM_B64" | base64 -d > /tmp/release.cert.pem
-          python3 tools/andress/andress.py build/stickman-brawl.apk \
-            --fullsucmanh \
-            --key /tmp/release.key.pem \
-            --cert /tmp/release.cert.pem
-          rm -f /tmp/release.key.pem /tmp/release.cert.pem
+          if [ -n "$KEY_PEM_B64" ] && [ -n "$CERT_PEM_B64" ]; then
+            echo "$KEY_PEM_B64" | base64 -d > /tmp/release.key.pem
+            echo "$CERT_PEM_B64" | base64 -d > /tmp/release.cert.pem
+            python3 tools/andress/andress.py build/stickman-brawl.apk \
+              --fullsucmanh \
+              --key /tmp/release.key.pem \
+              --cert /tmp/release.cert.pem
+            rm -f /tmp/release.key.pem /tmp/release.cert.pem
+          else
+            python3 tools/andress/andress.py build/stickman-brawl.apk --fullsucmanh
+          fi
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
