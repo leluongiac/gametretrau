@@ -49,6 +49,21 @@ jobs:
           godot --headless --import --quit || true
           godot --headless --export-debug "Android" build/stickman-brawl.apk
 
+      - name: Setup andress dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 gcc python3-cryptography python3-pil
+
+      - name: Cache andress C11 engine
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/andress
+          key: andress-engine-${{ hashFiles('tools/andress/andress.py') }}
+
+      - name: Compress APK with andress
+        run: |
+          python3 tools/andress/andress.py build/stickman-brawl.apk --fullsucmanh
+
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -56,4 +71,3 @@ jobs:
           name: Stickman 3D LAN v1.0.${{ github.run_number }}
           files: build/stickman-brawl.apk
           generate_release_notes: true
-
