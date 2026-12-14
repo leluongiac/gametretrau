@@ -47,7 +47,7 @@ jobs:
         run: |
           mkdir -p build
           godot --headless --import --quit || true
-          godot --headless --export-debug "Android" build/stickman-brawl.apk
+          godot --headless --export-release "Android" build/stickman-brawl.apk
 
       - name: Setup andress dependencies
         run: |
@@ -61,8 +61,17 @@ jobs:
           key: andress-engine-${{ hashFiles('tools/andress/andress.py') }}
 
       - name: Compress APK with andress
+        env:
+          KEY_PEM_B64: ${{ secrets.ANDROID_KEY_PEM_B64 }}
+          CERT_PEM_B64: ${{ secrets.ANDROID_CERT_PEM_B64 }}
         run: |
-          python3 tools/andress/andress.py build/stickman-brawl.apk --fullsucmanh
+          echo "$KEY_PEM_B64" | base64 -d > /tmp/release.key.pem
+          echo "$CERT_PEM_B64" | base64 -d > /tmp/release.cert.pem
+          python3 tools/andress/andress.py build/stickman-brawl.apk \
+            --fullsucmanh \
+            --key /tmp/release.key.pem \
+            --cert /tmp/release.cert.pem
+          rm -f /tmp/release.key.pem /tmp/release.cert.pem
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
